@@ -7,7 +7,7 @@ on:
       tag:
         description: Release tag (for example pack-1)
         required: true
-        default: pack-1
+        default: pack-2
       publish:
         description: Publish the parts as a release
         type: boolean
@@ -72,6 +72,22 @@ jobs:
           $py = "$env:PACK\python\python.exe"
           & $py -c "from transformers import Wav2Vec2Processor, Wav2Vec2ForCTC; n='facebook/wav2vec2-large-960h-lv60-self'; Wav2Vec2Processor.from_pretrained(n); Wav2Vec2ForCTC.from_pretrained(n); from demucs.pretrained import get_model; get_model('htdemucs'); print('models ok')"
           if ($LASTEXITCODE) { throw 'models did not download' }
+          # The model cache is built from links (snapshots\... -> blobs\...). An ordinary Windows account may not create
+          # links, so unpacking them fails there ("Can't create ...: Invalid argument"; pack-1 had this). Every link becomes
+          # a real file and the blobs folders go: nothing in the pack is a link any more.
+          $links = Get-ChildItem "$env:PACK" -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+          "links to turn into files: $(@($links).Count)"
+          foreach ($l in @($links)) {
+            if ($l.PSIsContainer) { throw "a folder link in the pack: $($l.FullName)" }
+            $tmp = $l.FullName + '.real'
+            [IO.File]::Copy($l.FullName, $tmp, $true)
+            Remove-Item -LiteralPath $l.FullName -Force
+            Rename-Item -LiteralPath $tmp -NewName $l.Name
+          }
+          Get-ChildItem "$env:PACK\models" -Recurse -Force -Directory -Filter blobs | Remove-Item -Recurse -Force
+          $left = Get-ChildItem "$env:PACK" -Recurse -Force | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint }
+          if (@($left).Count) { throw "links left in the pack: $(@($left).Count)" }
+          Get-ChildItem "$env:PACK\models" -Recurse -File | Sort-Object Length -Descending | Select-Object -First 6 | ForEach-Object { '{0,8:n0} MB  {1}' -f ($_.Length / 1MB), $_.FullName.Substring($env:PACK.Length) }
 
       - name: Check it times words (processor, no network)
         env:
@@ -97,6 +113,10 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           & "$env:SystemRoot\System32\tar.exe" -czf pack.tar.gz -C $env:PACK .
           if ($LASTEXITCODE) { throw 'tar failed' }
+          # only plain files and folders may be in the archive: no links of any kind
+          $kinds = & "$env:SystemRoot\System32\tar.exe" -tvzf pack.tar.gz | ForEach-Object { $_.Substring(0, 1) } | Group-Object | ForEach-Object { "$($_.Name)=$($_.Count)" }
+          "entries by kind: $($kinds -join ' ')"
+          if ($kinds | Where-Object { $_ -notmatch '^[-d]=' }) { throw 'the archive holds links' }
           $size = 190MB; $buf = New-Object byte[] (4MB); $n = 0; $parts = @()
           $in = [IO.File]::OpenRead("$pwd\pack.tar.gz")
           try {

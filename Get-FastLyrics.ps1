@@ -69,6 +69,9 @@ if ($have -ne $m.pack -or -not (Test-Path (Join-Path $pack 'python\pythonw.exe')
   if ($free -lt $need) { Done 4 ("  Not enough room on drive {0}: this needs {1:n0} GB free while it installs ({2:n0} GB stay in use afterwards)." -f $data.Substring(0, 1), ($need / 1GB), ([double]$m.unpacked / 1GB)) }
 
   New-Item -ItemType Directory -Force $dl | Out-Null
+  # pieces of an older pack that never finished are in the way: they go
+  $want = @($m.parts | ForEach-Object { $_.name })
+  Get-ChildItem $dl -File -ErrorAction SilentlyContinue | Where-Object { $want -notcontains $_.Name } | Remove-Item -Force -ErrorAction SilentlyContinue
   $n = @($m.parts).Count; $i = 0
   Say ("  Downloading {0:n1} GB in {1} pieces. You can keep using the PC; if the connection drops, run this again and it carries on." -f ([double]$m.total / 1GB), $n)
   foreach ($p in $m.parts) {
@@ -95,7 +98,7 @@ if ($have -ne $m.pack -or -not (Test-Path (Join-Path $pack 'python\pythonw.exe')
   cmd /c "type $list 2>nul | `"$tar`" -xzf - -C `"$pack`""
   if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $pack 'python\pythonw.exe'))) {
     Remove-Item $pack -Recurse -Force -ErrorAction SilentlyContinue
-    Done 7 '  Unpacking failed. Is the drive full? Run this again once there is room.'
+    Done 7 '  Unpacking failed (the lines above say which files). If the drive is full, make room and run this again; the downloaded pieces are kept. Otherwise please send the lines above to discord.gg/cukees.'
   }
   Remove-Item $dl -Recurse -Force -ErrorAction SilentlyContinue
 }

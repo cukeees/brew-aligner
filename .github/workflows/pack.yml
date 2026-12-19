@@ -33,6 +33,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Python 3.12.10 (portable)
         run: |
           $ErrorActionPreference = 'Stop'
@@ -49,9 +53,13 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $py = "$env:PACK\python\python.exe"
-          & $py -m pip install --no-warn-script-location --no-cache-dir wheel
-          & $py -m pip install --no-deps --no-warn-script-location --no-cache-dir -r versions.txt --extra-index-url https://download.pytorch.org/whl/cu128
+          # wheels are collected (and the few source-only packages built) with a normal Python 3.12, then installed into the portable one
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip wheel --no-deps --no-cache-dir -w wheelhouse -r versions.txt --extra-index-url https://download.pytorch.org/whl/cu128
+          if ($LASTEXITCODE) { throw 'wheels did not build' }
+          & $py -m pip install --no-deps --no-index --find-links wheelhouse --no-warn-script-location --no-cache-dir -r versions.txt
           if ($LASTEXITCODE) { throw 'packages did not install' }
+          Remove-Item wheelhouse -Recurse -Force
           & $py -m pip install --no-deps --no-warn-script-location --no-cache-dir imageio-ffmpeg
           if ($LASTEXITCODE) { throw 'ffmpeg did not install' }
           & $py -m pip freeze | Out-File built-versions.txt -Encoding ascii

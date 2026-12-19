@@ -104,15 +104,42 @@ jobs:
           Copy-Item built-versions.txt "dist\$tag-versions.txt"
           "download {0:n2} GB in {1} parts, {2:n2} GB on disk" -f ($total / 1GB), $n, ($unpacked / 1GB)
 
-      - name: Check the parts unpack again
+      - name: Install it the way Brew's setup does, then time a song through the helper
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force back | Out-Null
-          $list = (Get-ChildItem dist -Filter '*.tar.gz.*' | Sort-Object Name | ForEach-Object { '"' + $_.FullName + '"' }) -join ' '
-          cmd /c "type $list 2>nul | `"%SystemRoot%\System32\tar.exe`" -xzf - -C back"
-          if ($LASTEXITCODE) { throw 'unpack failed' }
-          & back\python\python.exe -c "import torch; print('unpacked copy runs, torch', torch.__version__)"
-          if ($LASTEXITCODE) { throw 'unpacked copy does not run' }
+          $tag = '${{ inputs.tag }}'
+          Copy-Item "dist\$tag.json" dist\pack.json
+          $srv = Start-Process -FilePath "$env:PACK\python\python.exe" -ArgumentList '-m','http.server','8765','--bind','127.0.0.1','--directory','dist' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          $env:HF_HOME = $null; $env:TORCH_HOME = $null
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File Get-FastLyrics.ps1 -Base http://127.0.0.1:8765 -Force -NoPause
+          if ($LASTEXITCODE) { throw "install script ended with $LASTEXITCODE" }
+          Stop-Process -Id $srv.Id -Force; Remove-Item dist\pack.json
+          $data = "$env:LOCALAPPDATA\Brew\FastLyrics"
+          if (Test-Path "$data\download") { throw 'download folder left behind' }
+          if (-not (Test-Path ([Environment]::GetFolderPath('Startup') + '\Brew fast lyric timing.lnk'))) { throw 'no startup shortcut' }
+          $B = 'http://127.0.0.1:47811'
+          curl.exe -s "$B/status"; ''
+          @{ lyrics = (Get-Content smoke.txt -Raw); name = 'smoke.wav'; title = 'Smoke'; artist = 'Test' } | ConvertTo-Json | Set-Content body.json -Encoding utf8
+          $id = (curl.exe -s -H 'Origin: https://cukees.com' --data-binary '@body.json' "$B/jobs" | ConvertFrom-Json).id
+          if (-not $id) { throw 'no job id' }
+          curl.exe -s -H 'Origin: https://cukees.com' -X PUT --data-binary '@smoke.wav' "$B/jobs/$id/audio" | Out-Null
+          $j = $null
+          for ($k = 0; $k -lt 150; $k++) {
+            Start-Sleep 2
+            $j = curl.exe -s "$B/jobs/$id" | ConvertFrom-Json
+            if ($j.status -in 'done','error','cancelled') { break }
+          }
+          Get-Content "$data\log.txt" -Tail 30
+          if ($j.status -ne 'done') { throw "job ended as $($j.status): $($j.error)" }
+          $w = @($j.result.json.words).Count
+          "helper timed $w words in $($j.took) s on $($j.result.device), grade $($j.result.check.grade), heard $($j.result.check.heard)"
+          if ($w -lt 10) { throw 'too few words' }
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File Get-FastLyrics.ps1 -Remove -NoPause
+          Start-Sleep 2
+          if (Test-Path "$data\pack") { throw 'pack not removed' }
+          curl.exe -s -m 3 "$B/status"; if ($LASTEXITCODE -eq 0) { throw 'helper still running after removal' }
+          'install, timing and removal all work'; exit 0
 
       - name: Publish
         if: ${{ inputs.publish }}

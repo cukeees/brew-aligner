@@ -43,6 +43,7 @@ if ($Remove) {
   Remove-Item $lnk -Force -ErrorAction SilentlyContinue
   foreach ($d in @($pack, $dl)) { if (Test-Path $d) { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue } }
   Remove-Item (Join-Path $data 'log.txt'), (Join-Path $data 'log.txt.old') -Force -ErrorAction SilentlyContinue
+  Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BrewFastLyrics' -Recurse -Force -ErrorAction SilentlyContinue
   Done 0 '  Fast lyric timing was removed from this PC. Brew''s normal word timing still works.' 'Green'
 }
 
@@ -113,6 +114,19 @@ $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk)
 $s.TargetPath = $pyw; $s.Arguments = '"' + $script + '"'; $s.WorkingDirectory = $CodeDir
 $s.Description = 'Brew fast lyric timing (waits quietly until Brew asks)'; $s.Save()
+# listed under Windows' "Installed apps", so it can be taken off again without removing Brew
+try {
+  $k = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BrewFastLyrics'
+  New-Item $k -Force | Out-Null
+  Set-ItemProperty $k DisplayName 'Brew fast lyric timing'
+  Set-ItemProperty $k Publisher 'Cukees'
+  Set-ItemProperty $k DisplayVersion ([string]$m.pack)
+  Set-ItemProperty $k InstallLocation $pack
+  Set-ItemProperty $k UninstallString ('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + (Join-Path $CodeDir 'Get-FastLyrics.ps1') + '" -Remove')
+  Set-ItemProperty $k NoModify 1 -Type DWord
+  Set-ItemProperty $k NoRepair 1 -Type DWord
+  if ($m.unpacked) { Set-ItemProperty $k EstimatedSize ([int]([double]$m.unpacked / 1KB)) -Type DWord }
+} catch {}
 Stop-Helper
 Start-Process -FilePath $pyw -ArgumentList ('"' + $script + '"') -WorkingDirectory $CodeDir
 $up = $false

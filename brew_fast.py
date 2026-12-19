@@ -177,7 +177,9 @@ def run_job(job: dict) -> None:
                                 log=log, check_opts=wr.load_cfg().get("check"))
     data = build_json(res.lines, include_sections=bool(o.get("sections")))
     job["took"] = round(time.time() - started, 1)
-    job["result"] = {"json": data, "lrc": build_lrc(res.lines, label), "warnings": res.warnings, "check": chk,
+    lines = [{"text": ln.text, "words": [{"text": w.text, "start": round(w.start, 3), "end": round(w.end, 3), "score": round(float(w.score), 3)}
+                                         for w in ln.words]} for ln in res.lines if ln.words]
+    job["result"] = {"json": data, "lrc": build_lrc(res.lines, label), "lines": lines, "warnings": res.warnings, "check": chk,
                      "device": STATE["device"], "took": job["took"]}
     say(f"  Done in {job['took']:.0f} s - {len(data['words'])} words, {round(chk['heard'] * 100)}% heard -> {chk['grade'].upper()}")
 

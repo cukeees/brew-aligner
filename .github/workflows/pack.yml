@@ -143,9 +143,15 @@ jobs:
           $w = @($j.result.json.words).Count
           "helper timed $w words in $($j.took) s on $($j.result.device), grade $($j.result.check.grade), heard $($j.result.check.heard)"
           if ($w -lt 10) { throw 'too few words' }
+          $ln = @($j.result.lines).Count; $lw = (@($j.result.lines) | ForEach-Object { @($_.words).Count } | Measure-Object -Sum).Sum
+          "lines for Brew: $ln lines, $lw words"
+          if ($ln -lt 4 -or $lw -ne $w) { throw 'the per-line result does not match the word list' }
+          $k = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BrewFastLyrics' -ErrorAction SilentlyContinue
+          if (-not $k -or $k.DisplayName -ne 'Brew fast lyric timing') { throw 'not listed under installed apps' }
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File Get-FastLyrics.ps1 -Remove -NoPause
           Start-Sleep 2
           if (Test-Path "$data\pack") { throw 'pack not removed' }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\BrewFastLyrics') { throw 'still listed under installed apps' }
           curl.exe -s -m 3 "$B/status"; if ($LASTEXITCODE -eq 0) { throw 'helper still running after removal' }
           'install, timing and removal all work'; exit 0
 

@@ -1,0 +1,125 @@
+name: Build the pack
+# Builds the portable runtime Brew downloads when "Fast lyric timing" is ticked:
+# Python 3.12.10 + the exact packages in versions.txt + the two models, as a split .tar.gz with checksums.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example pack-1)
+        required: true
+        default: pack-1
+      publish:
+        description: Publish the parts as a release
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  pack:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PACK: ${{ github.workspace }}\pack
+      HF_HOME: ${{ github.workspace }}\pack\models\hf
+      TORCH_HOME: ${{ github.workspace }}\pack\models\torch
+      HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Python 3.12.10 (portable)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force "$env:PACK\python" | Out-Null
+          curl.exe -fsSL -o py.zip https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip
+          Expand-Archive py.zip "$env:PACK\python"
+          Set-Content "$env:PACK\python\python312._pth" "python312.zip`n.`nLib\site-packages`nimport site" -Encoding ascii
+          curl.exe -fsSL -o get-pip.py https://bootstrap.pypa.io/get-pip.py
+          & "$env:PACK\python\python.exe" get-pip.py --no-warn-script-location
+          if ($LASTEXITCODE) { throw 'pip did not install' }
+          & "$env:PACK\python\python.exe" --version
+
+      - name: Packages, exactly as pinned
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = "$env:PACK\python\python.exe"
+          & $py -m pip install --no-warn-script-location --no-cache-dir wheel
+          & $py -m pip install --no-deps --no-warn-script-location --no-cache-dir -r versions.txt --extra-index-url https://download.pytorch.org/whl/cu128
+          if ($LASTEXITCODE) { throw 'packages did not install' }
+          & $py -m pip install --no-deps --no-warn-script-location --no-cache-dir imageio-ffmpeg
+          if ($LASTEXITCODE) { throw 'ffmpeg did not install' }
+          & $py -m pip freeze | Out-File built-versions.txt -Encoding ascii
+          & $py -c "import torch, torchaudio, transformers, demucs, librosa; print('torch', torch.__version__, 'cuda build', torch.version.cuda, '| transformers', transformers.__version__, '| demucs', demucs.__version__)"
+          if ($LASTEXITCODE) { throw 'imports failed' }
+
+      - name: Models
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $py = "$env:PACK\python\python.exe"
+          & $py -c "from transformers import Wav2Vec2Processor, Wav2Vec2ForCTC; n='facebook/wav2vec2-large-960h-lv60-self'; Wav2Vec2Processor.from_pretrained(n); Wav2Vec2ForCTC.from_pretrained(n); from demucs.pretrained import get_model; get_model('htdemucs'); print('models ok')"
+          if ($LASTEXITCODE) { throw 'models did not download' }
+
+      - name: Check it times words (processor, no network)
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $text = "Hello and welcome to the show`nToday we are testing the lyric timing`nEvery word should land in the right place`nOne two three four five six seven`nThank you for listening and goodbye"
+          Set-Content smoke.txt $text -Encoding utf8
+          powershell.exe -NoProfile -Command "Add-Type -AssemblyName System.Speech; `$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; `$s.Rate = -1; `$s.SetOutputToWaveFile('$pwd\smoke.wav'); `$s.Speak((Get-Content '$pwd\smoke.txt' -Raw)); `$s.Dispose()"
+          if (-not (Test-Path smoke.wav)) { throw 'no test clip' }
+          & "$env:PACK\python\python.exe" tools\smoke.py smoke.wav smoke.txt
+          if ($LASTEXITCODE) { throw 'timing check failed' }
+
+      - name: Pack and split
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem $env:PACK -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+          $tag = '${{ inputs.tag }}'
+          $files = (Get-ChildItem $env:PACK -Recurse -File)
+          $unpacked = ($files | Measure-Object Length -Sum).Sum
+          @{ pack = $tag; python = '3.12.10'; torch = '2.11.0+cu128'; built = (Get-Date).ToUniversalTime().ToString('s') + 'Z' } | ConvertTo-Json | Set-Content "$env:PACK\pack.json" -Encoding ascii
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -czf pack.tar.gz -C $env:PACK .
+          if ($LASTEXITCODE) { throw 'tar failed' }
+          $size = 190MB; $buf = New-Object byte[] (4MB); $n = 0; $parts = @()
+          $in = [IO.File]::OpenRead("$pwd\pack.tar.gz")
+          try {
+            while ($in.Position -lt $in.Length) {
+              $n++; $name = '{0}.tar.gz.{1:d3}' -f $tag, $n
+              $out = [IO.File]::Create("$pwd\dist\$name"); $left = $size
+              try { while ($left -gt 0 -and ($r = $in.Read($buf, 0, [Math]::Min($buf.Length, $left))) -gt 0) { $out.Write($buf, 0, $r); $left -= $r } } finally { $out.Close() }
+              $parts += @{ name = $name; size = (Get-Item "dist\$name").Length; sha256 = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower() }
+            }
+          } finally { $in.Close() }
+          $total = (Get-Item pack.tar.gz).Length
+          @{ pack = $tag; total = $total; unpacked = $unpacked; files = $files.Count; parts = $parts } | ConvertTo-Json -Depth 4 | Set-Content "dist\$tag.json" -Encoding ascii
+          Copy-Item built-versions.txt "dist\$tag-versions.txt"
+          "download {0:n2} GB in {1} parts, {2:n2} GB on disk" -f ($total / 1GB), $n, ($unpacked / 1GB)
+
+      - name: Check the parts unpack again
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force back | Out-Null
+          $list = (Get-ChildItem dist -Filter '*.tar.gz.*' | Sort-Object Name | ForEach-Object { '"' + $_.FullName + '"' }) -join ' '
+          cmd /c "type $list 2>nul | `"%SystemRoot%\System32\tar.exe`" -xzf - -C back"
+          if ($LASTEXITCODE) { throw 'unpack failed' }
+          & back\python\python.exe -c "import torch; print('unpacked copy runs, torch', torch.__version__)"
+          if ($LASTEXITCODE) { throw 'unpacked copy does not run' }
+
+      - name: Publish
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ inputs.tag }}'
+          gh release view $tag 2>$null; if ($LASTEXITCODE -eq 0) { gh release delete $tag --yes --cleanup-tag }
+          gh release create $tag (Get-ChildItem dist | ForEach-Object FullName) --title "Brew fast lyric timing – $tag" --notes "Runtime pack for Brew's fast lyric timing. Brew's Windows setup downloads this by itself."
+          if ($LASTEXITCODE) { throw 'release failed' }
